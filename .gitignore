@@ -6,3 +6,4 @@ config.yaml
 data/
 secrets/
 .pytest_cache/
+config.yaml.bak

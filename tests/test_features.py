@@ -394,7 +394,7 @@ def test_uploadpost_sends_tiktok_and_youtube_fields(tmp_path, monkeypatch):
         def json(self):
             return {"success": True, "request_id": "req_123", "warnings": ["music ignored"]}
 
-    def fake_post(self, url, data=None, files=None, json=None):
+    def fake_post(self, url, data=None, files=None, json=None, **kwargs):
         sent.update(url=url, data=data, files=[f[0] for f in files or []], auth=self.headers["Authorization"])
         return Resp()
 

@@ -54,6 +54,10 @@ def main(argv: list[str] | None = None) -> None:
     p_detect.add_argument("src", help="Twitch clip URL or local video file")
     p_detect.add_argument("--preview", type=Path, help="Save a frame with the detected box drawn on it")
 
+    p_dash = sub.add_parser("dashboard", help="Open a local web page to change settings and the schedule")
+    p_dash.add_argument("--port", type=int, default=8787)
+    p_dash.add_argument("--no-browser", action="store_true", help="Don't open the browser automatically")
+
     sub.add_parser("history", help="Show recent posts")
     sub.add_parser("profiles", help="Check the Upload-Post API key and list your Upload-Post profiles")
     p_status = sub.add_parser("status", help="Ask Upload-Post how recent uploads went on each platform")
@@ -87,6 +91,11 @@ def main(argv: list[str] | None = None) -> None:
             gameplay_mode=args.gameplay_mode,
         )
         print(f"Wrote {args.dst}")
+        return
+
+    if args.cmd == "dashboard":
+        from . import dashboard
+        dashboard.serve(args.config, port=args.port, open_browser=not args.no_browser)
         return
 
     if args.cmd in ("snapshot", "detect"):

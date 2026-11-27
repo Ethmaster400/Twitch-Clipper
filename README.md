@@ -47,6 +47,18 @@ Each clip is uploaded once and Upload-Post publishes it to every platform in `pl
 `queue: true` posts go into the time slots set in the dashboard instead of all at once. Results
 show in the Upload-Post dashboard; `claud history` shows the request ID for each clip.
 
+## Dashboard
+
+```bash
+claud dashboard
+```
+
+Opens a page in your browser (http://127.0.0.1:8787) to add or remove streamers, change clip
+filters, posting and edit style, set the run times, pause/resume the schedule or start a run, and see
+recent posts and the log. Leave the window open while you use it; Ctrl+C stops it. It only listens on
+your own computer, edits `config.yaml` without losing its comments (the previous version is kept as
+`config.yaml.bak`), and refuses values that wouldn't work. Schedule controls need Windows.
+
 ## Usage
 
 To upload by hand instead of through the APIs (no TikTok/YouTube keys needed), set
