@@ -78,20 +78,42 @@ def upload(video: Path, meta: PostMeta, cfg: dict) -> str:
     return ident
 
 
-def list_profiles() -> list[str]:
-    """Profile names on the Upload-Post account, to check the API key and profile setting."""
+def _accounts(user: dict) -> dict[str, str]:
+    """Connected accounts on one profile: platform -> handle (or "connected")."""
+    out = {}
+    socials = user.get("social_accounts") or user.get("connected_accounts") or {}
+    if isinstance(socials, list):
+        socials = {str(a.get("platform", "")): a for a in socials if isinstance(a, dict)}
+    for platform, info in (socials or {}).items():
+        if not info:
+            continue  # Upload-Post lists unconnected platforms with an empty value
+        if isinstance(info, dict):
+            handle = info.get("display_name") or info.get("username") or info.get("handle") or "connected"
+        else:
+            handle = "connected"
+        out[str(platform).lower()] = str(handle)
+    return out
+
+
+def profiles() -> list[dict]:
+    """The Upload-Post account's profiles with their connected accounts. Read only."""
     response = client().list_users()
     if isinstance(response, dict):
         users = response.get("profiles") or response.get("users") or []
     else:
         users = response
-    names = []
+    out = []
     for user in users or []:
         if isinstance(user, dict):
-            names.append(str(user.get("username") or user.get("name") or user))
+            out.append({"name": str(user.get("username") or user.get("name") or ""), "accounts": _accounts(user)})
         else:
-            names.append(str(user))
-    return names
+            out.append({"name": str(user), "accounts": {}})
+    return [p for p in out if p["name"]]
+
+
+def list_profiles() -> list[str]:
+    """Profile names on the Upload-Post account, to check the API key and profile setting."""
+    return [p["name"] for p in profiles()]
 
 
 def status(request_id: str) -> dict:

@@ -1,13 +1,8 @@
 """Clipping reward campaigns (Content Rewards / Whop and similar) and which ones Claud qualifies for.
 
-Campaign lists come from one of two places, set under `rewards:` in config.yaml:
-
-  source: file    a JSON or CSV file you save yourself (default data/campaigns.json), e.g. an
-                  export of a Content Rewards scraper run from the Apify console
-  source: apify   Claud runs an Apify Content Rewards scraper for you when you press Refresh
-                  (needs APIFY_TOKEN in .env; Apify bills its own account for each run)
-
-Nothing is fetched until you ask: the dashboard shows the last saved list. A campaign counts
+The campaign list is a JSON or CSV file you save yourself (`rewards.file`, default
+data/campaigns.json), e.g. copied from the campaign pages you're looking at. Claud never
+fetches it from the internet. A campaign counts
 as eligible when it's live, a clipping campaign, has at least `min_pool_usd` left, pays at
 least `min_cpm_usd` per 1,000 views, accepts a platform Claud posts to, and is for a
 streamer on your list. Joining a campaign and submitting clips still happens on its page.
@@ -17,26 +12,16 @@ from __future__ import annotations
 import csv
 import io
 import json
-import logging
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-log = logging.getLogger("claud")
-
 DEFAULTS = {
-    "source": "file",
     "file": "data/campaigns.json",
-    "apify_actor": "automation-lab~whop-content-rewards-scraper",
-    "max_items": 200,
     "min_pool_usd": 5000,
     "min_cpm_usd": 0.5,
     "show_other_streamers": True,
 }
-CACHE_NAME = "rewards_cache.json"
-APIFY_URL = "https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
-ACTOR_RE = re.compile(r"^[\w.-]+[~/][\w.-]+$")
 
 PLATFORM_NAMES = {
     "tiktok": "tiktok", "tik tok": "tiktok",
@@ -140,29 +125,6 @@ def parse(text: str, name: str = "") -> list[dict]:
     return [normalize(r) for r in rows]
 
 
-def fetch_apify(opts: dict, timeout: int = 300) -> list[dict]:
-    """Run the Apify scraper once and return its rows (raw). Needs APIFY_TOKEN in .env."""
-    import requests
-
-    token = os.environ.get("APIFY_TOKEN")
-    if not token:
-        raise RuntimeError("Add APIFY_TOKEN to .env to refresh campaigns from Apify (or use source: file)")
-    actor = str(opts.get("apify_actor") or "").replace("/", "~")
-    if not ACTOR_RE.match(actor):
-        raise ValueError("rewards.apify_actor should look like username~actor-name")
-    resp = requests.post(
-        APIFY_URL.format(actor=actor),
-        headers={"Authorization": f"Bearer {token}"},  # header, so the token never lands in a URL or log
-        json={"maxItems": int(opts.get("max_items") or 200)},
-        timeout=timeout,
-    )
-    if resp.status_code in (401, 403):
-        raise RuntimeError("Apify refused the token in APIFY_TOKEN")
-    if not resp.ok:
-        raise RuntimeError(f"Apify run failed ({resp.status_code})")
-    data = resp.json()
-    return data if isinstance(data, list) else []
-
 
 # ---------- deciding what Claud qualifies for ----------
 
@@ -226,55 +188,27 @@ def evaluate(campaigns: list[dict], raw_config: dict) -> list[dict]:
 
 # ---------- the list the dashboard shows ----------
 
-def _cache_path(data_dir: Path) -> Path:
-    return Path(data_dir) / CACHE_NAME
-
-
-def load(raw_config: dict, data_dir: Path, base_dir: Path | None = None) -> dict:
-    """The saved campaign list, evaluated. Reads only local files."""
+def load(raw_config: dict, data_dir: Path | None = None, base_dir: Path | None = None) -> dict:
+    """The saved campaign list, evaluated. Reads only the local file."""
     opts = options(raw_config)
-    result = {"source": opts["source"], "fetched_at": None, "rows": [], "error": None,
+    result = {"file": opts["file"], "updated_at": None, "rows": [], "error": None,
               "min_pool_usd": opts["min_pool_usd"], "min_cpm_usd": opts["min_cpm_usd"],
               "platforms": posting_platforms(raw_config), "count": 0}
+    path = Path(opts["file"])
+    if not path.is_absolute() and base_dir is not None:
+        path = Path(base_dir) / path
+    if path.suffix.lower() not in (".json", ".csv"):
+        result["error"] = "The campaign file must be a .json or .csv file"
+        return result
+    if not path.exists():
+        result["error"] = f"No campaign list yet. Save one as {opts['file']} (JSON or CSV)."
+        return result
     try:
-        if opts["source"] == "apify":
-            cache = _cache_path(data_dir)
-            if not cache.exists():
-                result["error"] = "No campaigns yet. Press Refresh to fetch them from Apify."
-                return result
-            saved = json.loads(cache.read_text(encoding="utf-8"))
-            campaigns = [normalize(r) for r in saved.get("items", [])]
-            result["fetched_at"] = saved.get("fetched_at")
-        else:
-            path = Path(opts["file"])
-            if not path.is_absolute() and base_dir is not None:
-                path = Path(base_dir) / path
-            if path.suffix.lower() not in (".json", ".csv"):
-                result["error"] = "The campaign file must be a .json or .csv file"
-                return result
-            if not path.exists():
-                result["error"] = f"No campaign list yet. Save one as {opts['file']} (JSON or CSV)."
-                return result
-            campaigns = parse(path.read_text(encoding="utf-8"), path.name)
-            result["fetched_at"] = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="minutes")
+        campaigns = parse(path.read_text(encoding="utf-8"), path.name)
     except (ValueError, OSError, csv.Error) as e:
         result["error"] = f"Couldn't read the campaign list: {e}"
         return result
+    result["updated_at"] = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="minutes")
     result["count"] = len(campaigns)
     result["rows"] = evaluate(campaigns, raw_config)
     return result
-
-
-def refresh(raw_config: dict, data_dir: Path) -> None:
-    """Fetch a new list (apify source only) and save it next to the bot's database."""
-    opts = options(raw_config)
-    if opts["source"] != "apify":
-        raise ValueError(f"Campaigns come from {opts['file']}; replace that file to update them")
-    items = fetch_apify(opts)
-    cache = _cache_path(data_dir)
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cache.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"fetched_at": datetime.now(timezone.utc).isoformat(timespec="minutes"),
-                               "items": items}), encoding="utf-8")
-    os.replace(tmp, cache)
-    log.info("Saved %d clipping campaigns from Apify", len(items))

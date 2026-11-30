@@ -106,11 +106,7 @@ platforms:
 
 # Clipping reward campaigns (e.g. Content Rewards on Whop) shown on the dashboard.
 rewards:
-  source: file              # file = read `file` (JSON or CSV you save, e.g. an Apify run export)
-                            # apify = the dashboard's Refresh runs `apify_actor` (APIFY_TOKEN in .env; Apify bills you)
-  file: data/campaigns.json
-  apify_actor: automation-lab~whop-content-rewards-scraper
-  max_items: 200
+  file: data/campaigns.json # the campaign list you save (JSON or CSV); Claud never fetches it online
   min_pool_usd: 5000        # "large pool": at least this much budget left
   min_cpm_usd: 0.5          # campaigns paying less per 1,000 views aren't marked eligible
   show_other_streamers: true  # false = only campaigns for streamers in `streamers`

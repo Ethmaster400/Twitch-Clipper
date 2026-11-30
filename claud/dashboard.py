@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import secrets
 import threading
 import webbrowser
@@ -71,10 +72,52 @@ class Dashboard:
         raw, data_dir = self._raw_config()
         return rewards.load(raw, data_dir)
 
-    def refresh_rewards(self) -> dict:
-        raw, data_dir = self._raw_config()  # network call: not under the settings lock
-        rewards.refresh(raw, data_dir)
-        return rewards.load(raw, data_dir)
+    def uploadpost(self, check: bool = False) -> dict:
+        """Upload-Post connection: whether a key is in .env (never its value) and, on check,
+        the account's profiles and connected accounts. Reads only; changes nothing there."""
+        from dotenv import load_dotenv
+
+        load_dotenv()
+        raw, _ = self._raw_config()
+        up = (raw.get("platforms") or {}).get("uploadpost") or {}
+        out = {"key_set": bool(os.environ.get("UPLOAD_POST_API_KEY")), "enabled": bool(up.get("enabled")),
+               "profile": up.get("profile") or "", "platforms": list(up.get("platforms") or []),
+               "checked": False, "profiles": [], "error": None, "warnings": []}
+        if not check:
+            return out
+        if not out["key_set"]:
+            out["error"] = "Add UPLOAD_POST_API_KEY to .env (next to config.yaml), then restart the dashboard."
+            return out
+        try:
+            from .uploaders import uploadpost
+            out["profiles"] = uploadpost.profiles()
+            out["checked"] = True
+        except ImportError:
+            out["error"] = "The upload-post package isn't installed: run pip install -e . in the Claud folder"
+            return out
+        except Exception as e:
+            message = str(e) or type(e).__name__
+            key = os.environ.get("UPLOAD_POST_API_KEY", "")
+            if key:
+                message = message.replace(key, "********")
+            out["error"] = "Upload-Post didn't accept the request: " + message[:300]
+            return out
+        names = [p["name"] for p in out["profiles"]]
+        if not names:
+            out["warnings"].append("Your Upload-Post account has no profiles yet. Create one under Manage Users.")
+        elif not out["profile"]:
+            out["warnings"].append("Pick the profile Claud should post to.")
+        elif out["profile"] not in names:
+            out["warnings"].append(f"config.yaml uses profile {out['profile']!r}, which isn't on your account.")
+        else:
+            connected = next(p["accounts"] for p in out["profiles"] if p["name"] == out["profile"])
+            missing = [pl for pl in out["platforms"] if pl not in connected]
+            if missing:
+                out["warnings"].append(f"{', '.join(missing)} isn't connected to profile {out['profile']!r}; "
+                                       "connect it in Upload-Post or untick it under Posting.")
+        if not out["enabled"]:
+            out["warnings"].append("Posting with Upload-Post is off (Posting > Post with Upload-Post).")
+        return out
 
     def get(self, route: str) -> dict:
         if route == "/api/state":
@@ -83,12 +126,19 @@ class Dashboard:
             return self.raw()
         if route == "/api/rewards":
             return self.rewards()
+        if route == "/api/uploadpost":
+            return self.uploadpost()
         raise LookupError(route)
 
     def handle(self, route: str, body: dict) -> dict:
-        if route == "/api/rewards/refresh":
-            return self.refresh_rewards()
+        if route == "/api/uploadpost/check":
+            return self.uploadpost(check=True)  # network call: not under the settings lock
         with self.lock:
+            if route == "/api/uploadpost/profile":
+                doc = settings.load_doc(self.path)
+                settings.apply_changes(doc, {"platforms.uploadpost.profile": body.get("profile", "")})
+                settings.save(self.path, doc)
+                return dict(self.state(), uploadpost=self.uploadpost())
             if route == "/api/config/raw":
                 rawconfig.save(self.path, str(body.get("text") or ""))
                 return dict(self.state(), raw=self.raw())
@@ -257,7 +307,8 @@ a { color: var(--accent); }
 <div id="alert"></div>
 <main>
   <section id="sched"><h2>Schedule</h2><div id="sched-body" class="muted">Loading…</div></section>
-  <section id="streamers"><h2>Streamers</h2><div id="streamers-body"></div>
+  <section id="uploadpost"><h2>Upload-Post</h2><div id="up-body" class="muted">Loading…</div></section>
+  <section id="streamers"><h2>Streamers to clip</h2><div id="streamers-body"></div>
     <form class="add" id="add-form">
       <input type="text" id="add-login" placeholder="Twitch name (twitch.tv/…)" required>
       <input type="text" id="add-perm" placeholder="How did they give permission?" required>
@@ -309,7 +360,7 @@ function toast(msg, bad = false) {
 async function act(path, body, okMsg) {
   try {
     state = await api(path, body); render(); toast(okMsg);
-    if (path !== "/api/schedule") { if (rawBox.value === rawSaved) loadRaw(); loadRewards(); }
+    if (path !== "/api/schedule") { if (rawBox.value === rawSaved) loadRaw(); loadRewards(); loadUploadPost(); }
     return true;
   }
   catch (e) { toast(e.message, true); return false; }
@@ -353,11 +404,12 @@ function renderStreamers() {
     tbody.append(el("tr", {},
       el("td", {}, el("strong", {}, s.login)),
       el("td", {class: "muted"}, s.permission),
+      el("td", {class: "muted"}, (s.hashtags || []).join(" ")),
       el("td", {}, el("button", {class: "danger", onclick: () => {
         if (confirm("Remove " + s.login + "?")) act("/api/streamers/remove", {login: s.login}, s.login + " removed");
       }}, "Remove"))));
   }
-  box.append(el("div", {class: "wrap"}, el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Twitch name"), el("th", {}, "Permission"), el("th"))), tbody)));
+  box.append(el("div", {class: "wrap"}, el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Twitch name"), el("th", {}, "Permission"), el("th", {}, "Hashtags"), el("th"))), tbody)));
 }
 
 function fieldInput(f, value) {
@@ -438,7 +490,7 @@ function renderRewards(r) {
   const eligible = r.rows.filter(x => x.eligible).length;
   const head = el("p", {class: "muted"},
     `Live campaigns with at least ${money(r.min_pool_usd)} left. ` +
-    (r.count ? `${eligible} eligible of ${r.rows.length} shown (${r.count} in the list` + (r.fetched_at ? `, updated ${r.fetched_at}` : "") + "). " : "") +
+    (r.count ? `${eligible} eligible of ${r.rows.length} shown (${r.count} in the list` + (r.updated_at ? `, updated ${r.updated_at}` : "") + "). " : "") +
     "Claud posts to: " + (r.platforms.join(", ") || "nothing yet") + ".");
   box.append(head);
   if (r.error) box.append(el("p", {}, r.error));
@@ -455,22 +507,69 @@ function renderRewards(r) {
         el("td", {class: "num"}, c.cpm == null ? "—" : money(c.cpm) + " / 1k"),
         el("td", {class: "num"}, money(c.max_per_clip)),
         el("td", {}, (c.platforms.join(", ") || "—") + (c.requires_application ? " · apply first" : "")),
-        el("td", {class: "reasons"}, c.eligible ? ("Clips " + c.streamer + " on " + c.platforms_ok.join(", ") + (c.platforms_ok.length ? "" : "your platforms")) : c.reasons.join("; "))));
+        el("td", {class: "reasons"}, c.eligible ? ("Clips " + c.streamer + " on " + c.platforms_ok.join(", ") + (c.platforms_ok.length ? "" : "your platforms")) : c.reasons.join("; "),
+          c.streamer ? "" : el("div", {}, el("button", {onclick: () => prefillStreamer(c)}, "Add streamer")))));
     }
     box.append(el("div", {class: "wrap"}, el("table", {}, el("thead", {}, el("tr", {},
       ...["", "Campaign", "Pool left", "Pays", "Max per clip", "Platforms", "Why"].map(t => el("th", {}, t)))), tbody)));
   }
   const btns = el("div", {class: "actions"});
-  if (r.source === "apify")
-    btns.append(el("button", {onclick: async (e) => {
-      e.target.disabled = true; e.target.textContent = "Fetching… (can take a few minutes)";
-      try { renderRewards(await api("/api/rewards/refresh", {})); toast("Campaigns updated"); }
-      catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Refresh from Apify"; }
-    }}, "Refresh from Apify"));
-  btns.append(el("button", {onclick: loadRewards}, "Reload list"));
+  btns.append(el("button", {onclick: loadRewards}, "Reload " + r.file));
   box.append(btns);
   box.append(el("p", {class: "muted"}, "Eligible means Claud's clips fit the campaign. You still join it and submit each post's link on the campaign page, and follow its rules (e.g. a disclosure at the start of each clip)."));
 }
+function prefillStreamer(c) {  // fills the Add form; nothing is saved until you press Add streamer
+  const guess = (c.brand || c.title || "").toLowerCase().replace(/[^a-z0-9_]/g, "").slice(0, 25);
+  document.getElementById("add-login").value = guess;
+  document.getElementById("add-perm").value = "Clipping campaign: " + (c.title || c.brand) + (safeUrl(c.url) ? " " + safeUrl(c.url) : "");
+  document.getElementById("add-tags").value = guess ? "#" + guess : "";
+  document.getElementById("streamers").scrollIntoView({behavior: "smooth"});
+  document.getElementById("add-login").focus();
+  toast("Check the Twitch name, then press Add streamer");
+}
+
+function renderUploadPost(u) {
+  const box = document.getElementById("up-body");
+  box.className = ""; box.replaceChildren();
+  box.append(el("dl", {class: "kv"},
+    el("dt", {}, "API key"), el("dd", {}, el("span", {class: "badge " + (u.key_set ? "ok" : "bad")}, u.key_set ? "In .env" : "Missing")),
+    el("dt", {}, "Posting"), el("dd", {}, el("span", {class: "badge " + (u.enabled ? "ok" : "warn")}, u.enabled ? "On" : "Off")),
+    el("dt", {}, "Profile"), el("dd", {}, u.profile || "—"),
+    el("dt", {}, "Post to"), el("dd", {}, u.platforms.join(", ") || "—")));
+  if (u.error) box.append(el("p", {class: "alert", style: "margin:12px 0 0"}, u.error));
+  if (u.checked) {
+    if (u.profiles.length) {
+      const tbody = el("tbody");
+      for (const p of u.profiles) {
+        const accts = Object.entries(p.accounts).map(([k, v]) => k + (v && v !== "connected" ? " (" + v + ")" : ""));
+        tbody.append(el("tr", {},
+          el("td", {}, el("strong", {}, p.name)),
+          el("td", {}, accts.join(", ") || el("span", {class: "muted"}, "nothing connected")),
+          el("td", {}, p.name === u.profile ? el("span", {class: "badge ok"}, "In use")
+            : el("button", {onclick: async () => {
+                try { const s = await api("/api/uploadpost/profile", {profile: p.name}); renderUploadPost(s.uploadpost); delete s.uploadpost; state = s; render();
+                      if (rawBox.value === rawSaved) loadRaw(); toast("Profile set to " + p.name); checkUploadPost(); }
+                catch (e) { toast(e.message, true); }
+              }}, "Use"))));
+      }
+      box.append(el("div", {class: "wrap", style: "margin-top:12px"}, el("table", {}, el("thead", {}, el("tr", {},
+        el("th", {}, "Profile"), el("th", {}, "Connected accounts"), el("th"))), tbody)));
+    }
+    for (const w of u.warnings) box.append(el("p", {class: "reasons"}, w));
+    if (!u.warnings.length) box.append(el("p", {}, el("span", {class: "badge ok"}, "Ready to post")));
+  }
+  box.append(el("div", {class: "actions"},
+    el("button", {class: "primary", onclick: checkUploadPost}, u.checked ? "Check again" : "Check connection"),
+    el("a", {href: "https://app.upload-post.com", target: "_blank", rel: "noopener noreferrer", style: "align-self:center"}, "Connect accounts in Upload-Post")));
+  box.append(el("p", {class: "muted"}, "Accounts are connected to a profile on the Upload-Post site. The key stays in .env and is never shown here."));
+}
+async function checkUploadPost() {
+  try { renderUploadPost(await api("/api/uploadpost/check", {})); } catch (e) { toast(e.message, true); }
+}
+async function loadUploadPost() {
+  try { renderUploadPost(await api("/api/uploadpost")); } catch (e) { document.getElementById("up-body").textContent = e.message; }
+}
+
 async function loadRewards() {
   try { renderRewards(await api("/api/rewards")); }
   catch (e) { const b = document.getElementById("rewards-body"); b.textContent = e.message; }
@@ -489,7 +588,7 @@ rawBox.onkeydown = (e) => {  // Tab inserts spaces instead of leaving the box
 };
 async function loadRaw() { try { showRaw(await api("/api/config/raw")); } catch (e) { toast(e.message, true); } }
 document.getElementById("raw-save").onclick = async () => {
-  try { const s = await api("/api/config/raw", {text: rawBox.value}); showRaw(s.raw); delete s.raw; state = s; render(); loadRewards(); toast("config.yaml saved"); }
+  try { const s = await api("/api/config/raw", {text: rawBox.value}); showRaw(s.raw); delete s.raw; state = s; render(); loadRewards(); loadUploadPost(); toast("config.yaml saved"); }
   catch (e) { toast(e.message, true); }
 };
 document.getElementById("raw-reload").onclick = () => { if (rawBox.value === rawSaved || confirm("Discard your edits?")) loadRaw(); };
@@ -513,7 +612,7 @@ async function refreshLive() {  // schedule + activity only, so it doesn't wipe 
   catch (e) { /* dashboard stopped */ }
 }
 api("/api/state").then(s => { state = s; render(); }).catch(e => toast(e.message, true));
-loadRaw(); loadRewards();
+loadRaw(); loadRewards(); loadUploadPost();
 setInterval(refreshLive, 20000);
 </script>
 </body>

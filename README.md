@@ -59,6 +59,14 @@ recent posts and the log. Leave the window open while you use it; Ctrl+C stops i
 your own computer, edits `config.yaml` without losing its comments (the previous version is kept as
 `config.yaml.bak`), and refuses values that wouldn't work. Schedule controls need Windows.
 
+**Upload-Post** shows whether `UPLOAD_POST_API_KEY` is in `.env` (never the key itself). **Check
+connection** lists your Upload-Post profiles and the accounts connected to each, warns if a platform
+you post to isn't connected, and **Use** sets the profile Claud posts to. Connecting or removing accounts
+happens on the Upload-Post site; the dashboard only reads.
+
+**Streamers to clip** adds or removes streamers (with how they gave permission). In the Clipping rewards
+panel, **Add streamer** on a campaign fills that form in for you to check and save.
+
 **Edit config.yaml** shows the whole file for settings the form doesn't cover. Saving checks it first
 (valid YAML, a config Claud can load, the same limits as the form) and refuses API keys or passwords:
 those stay in `.env`, which the dashboard never reads. **Undo last save** puts `config.yaml.bak` back.
@@ -71,15 +79,17 @@ pool left (`rewards.min_pool_usd`, $5,000 by default) and marks each one **Eligi
 list. Otherwise it says why not. Claud doesn't join campaigns or submit links for you: do that on the
 campaign page and follow its rules.
 
-The campaign list comes from `rewards.source`:
+The campaign list is a file you save as `data/campaigns.json` (or set `rewards.file`); Claud never
+fetches it online. JSON (a list of campaigns) or CSV both work, with columns such as `title`, `brand`,
+`rewardPer1kUsd`, `totalBudgetUsd`, `budgetRemainingUsd`, `maxPayoutUsd`, `platforms`, `status`,
+`campaignUrl`. For example:
 
-- `file` (default): save a JSON or CSV list as `data/campaigns.json` (or set `rewards.file`). Exports of
-  the Apify Content Rewards scrapers work as they are; so does a CSV with columns such as `title`, `brand`,
-  `rewardPer1kUsd`, `totalBudgetUsd`, `budgetRemainingUsd`, `platforms`, `status`, `campaignUrl`.
-- `apify`: put `APIFY_TOKEN` in `.env`; the panel's **Refresh from Apify** runs `rewards.apify_actor` once
-  and saves the result in `data/rewards_cache.json`. Apify charges its own account for each run.
+```csv
+title,brand,rewardPer1kUsd,budgetRemainingUsd,maxPayoutUsd,platforms,status,campaignUrl
+CaseOh clipping,CaseOh,1.50,15000,500,"TikTok, YouTube",active,https://example.com/campaign
+```
 
-`claud rewards` prints the same list in the terminal (`--refresh` fetches first, for `source: apify`).
+`claud rewards` prints the same list in the terminal.
 
 ## Usage
 

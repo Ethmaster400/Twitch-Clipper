@@ -58,8 +58,7 @@ def main(argv: list[str] | None = None) -> None:
     p_dash.add_argument("--port", type=int, default=8787)
     p_dash.add_argument("--no-browser", action="store_true", help="Don't open the browser automatically")
 
-    p_rew = sub.add_parser("rewards", help="List large-pool clipping reward campaigns and which ones you qualify for")
-    p_rew.add_argument("--refresh", action="store_true", help="Fetch a new list first (rewards.source: apify)")
+    sub.add_parser("rewards", help="List large-pool clipping reward campaigns and which ones you qualify for")
 
     sub.add_parser("history", help="Show recent posts")
     sub.add_parser("profiles", help="Check the Upload-Post API key and list your Upload-Post profiles")
@@ -99,8 +98,6 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "rewards":
         from . import rewards
         cfg = config.load(args.config)
-        if args.refresh:
-            rewards.refresh(cfg.raw, cfg.data_dir)
         result = rewards.load(cfg.raw, cfg.data_dir)
         if result["error"]:
             print(result["error"])

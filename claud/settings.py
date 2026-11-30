@@ -75,10 +75,8 @@ FIELDS: dict[str, tuple] = {
                             "Campaigns paying less than this aren't marked eligible."),
     "rewards.show_other_streamers": ("Reward filters", "Also show streamers not on my list", "bool", None, True,
                                      "Off = only campaigns for streamers Claud already clips."),
-    "rewards.source": ("Reward filters", "Campaign list comes from", "enum", ["file", "apify"], "file",
-                       "file = a JSON/CSV you save; apify = Refresh runs an Apify scraper (APIFY_TOKEN in .env, billed by Apify)."),
     "rewards.file": ("Reward filters", "Campaign file", "str", None, "data/campaigns.json",
-                     "Used when the list comes from a file. JSON or CSV, e.g. an export of an Apify run."),
+                     "The campaign list you save, as JSON or CSV."),
 }
 
 LOGIN_RE = re.compile(r"^[a-z0-9_]{3,25}$")

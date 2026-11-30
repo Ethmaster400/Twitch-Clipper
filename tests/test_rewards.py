@@ -92,41 +92,6 @@ def test_load_from_file_and_missing_file(tmp_path, monkeypatch):
     assert "json or .csv" in rewards.load(raw, data)["error"]
 
 
-def test_apify_source_needs_token_and_never_puts_it_in_the_url(tmp_path, monkeypatch):
-    raw = dict(RAW, rewards={"source": "apify"})
-    monkeypatch.delenv("APIFY_TOKEN", raising=False)
-    with pytest.raises(RuntimeError, match="APIFY_TOKEN"):
-        rewards.refresh(raw, tmp_path)
-    assert "Refresh" in rewards.load(raw, tmp_path)["error"]
-
-    calls = {}
-
-    class Resp:
-        status_code, ok = 200, True
-
-        def json(self):
-            return AUTOMATION_LAB
-
-    def fake_post(url, headers=None, json=None, timeout=None):
-        calls.update(url=url, headers=headers, body=json)
-        return Resp()
-
-    import requests
-    monkeypatch.setattr(requests, "post", fake_post)
-    monkeypatch.setenv("APIFY_TOKEN", "apify_api_secretvalue123")
-    rewards.refresh(raw, tmp_path)
-    assert "secretvalue" not in calls["url"] and calls["headers"]["Authorization"].endswith("secretvalue123")
-    assert "automation-lab~whop-content-rewards-scraper" in calls["url"]
-    result = rewards.load(raw, tmp_path)
-    assert result["fetched_at"] and result["rows"][0]["title"] == "CaseOh Clipping"
-    assert "secretvalue" not in (tmp_path / "rewards_cache.json").read_text()
-
-
-def test_file_source_refuses_refresh(tmp_path):
-    with pytest.raises(ValueError, match="campaigns.json"):
-        rewards.refresh(RAW, tmp_path)
-
-
 # ---------- editing config.yaml as text ----------
 
 @pytest.fixture
