@@ -58,6 +58,9 @@ def main(argv: list[str] | None = None) -> None:
     p_dash.add_argument("--port", type=int, default=8787)
     p_dash.add_argument("--no-browser", action="store_true", help="Don't open the browser automatically")
 
+    p_rew = sub.add_parser("rewards", help="List large-pool clipping reward campaigns and which ones you qualify for")
+    p_rew.add_argument("--refresh", action="store_true", help="Fetch a new list first (rewards.source: apify)")
+
     sub.add_parser("history", help="Show recent posts")
     sub.add_parser("profiles", help="Check the Upload-Post API key and list your Upload-Post profiles")
     p_status = sub.add_parser("status", help="Ask Upload-Post how recent uploads went on each platform")
@@ -91,6 +94,27 @@ def main(argv: list[str] | None = None) -> None:
             gameplay_mode=args.gameplay_mode,
         )
         print(f"Wrote {args.dst}")
+        return
+
+    if args.cmd == "rewards":
+        from . import rewards
+        cfg = config.load(args.config)
+        if args.refresh:
+            rewards.refresh(cfg.raw, cfg.data_dir)
+        result = rewards.load(cfg.raw, cfg.data_dir)
+        if result["error"]:
+            print(result["error"])
+            return
+        print(f"{len(result['rows'])} live campaigns with at least ${result['min_pool_usd']:,} left "
+              f"(of {result['count']} in the list); Claud posts to {', '.join(result['platforms']) or 'nothing'}")
+        for r in result["rows"]:
+            cpm = f"${r['cpm']:.2f}/1k" if r["cpm"] is not None else "?/1k"
+            mark = "ELIGIBLE" if r["eligible"] else "not yet"
+            print(f"  [{mark:8}] ${r['pool']:>10,.0f} left  {cpm:>9}  {r['title'] or r['brand']}")
+            if not r["eligible"]:
+                print(f"             {'; '.join(r['reasons'])}")
+            if r["url"]:
+                print(f"             {r['url']}")
         return
 
     if args.cmd == "dashboard":

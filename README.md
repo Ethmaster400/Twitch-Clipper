@@ -59,6 +59,28 @@ recent posts and the log. Leave the window open while you use it; Ctrl+C stops i
 your own computer, edits `config.yaml` without losing its comments (the previous version is kept as
 `config.yaml.bak`), and refuses values that wouldn't work. Schedule controls need Windows.
 
+**Edit config.yaml** shows the whole file for settings the form doesn't cover. Saving checks it first
+(valid YAML, a config Claud can load, the same limits as the form) and refuses API keys or passwords:
+those stay in `.env`, which the dashboard never reads. **Undo last save** puts `config.yaml.bak` back.
+
+### Clipping rewards
+
+The **Clipping rewards** panel lists live clipping campaigns (e.g. Content Rewards on Whop) with a large
+pool left (`rewards.min_pool_usd`, $5,000 by default) and marks each one **Eligible** when it pays at least
+`rewards.min_cpm_usd` per 1,000 views, accepts a platform Claud posts to, and is for a streamer on your
+list. Otherwise it says why not. Claud doesn't join campaigns or submit links for you: do that on the
+campaign page and follow its rules.
+
+The campaign list comes from `rewards.source`:
+
+- `file` (default): save a JSON or CSV list as `data/campaigns.json` (or set `rewards.file`). Exports of
+  the Apify Content Rewards scrapers work as they are; so does a CSV with columns such as `title`, `brand`,
+  `rewardPer1kUsd`, `totalBudgetUsd`, `budgetRemainingUsd`, `platforms`, `status`, `campaignUrl`.
+- `apify`: put `APIFY_TOKEN` in `.env`; the panel's **Refresh from Apify** runs `rewards.apify_actor` once
+  and saves the result in `data/rewards_cache.json`. Apify charges its own account for each run.
+
+`claud rewards` prints the same list in the terminal (`--refresh` fetches first, for `source: apify`).
+
 ## Usage
 
 To upload by hand instead of through the APIs (no TikTok/YouTube keys needed), set

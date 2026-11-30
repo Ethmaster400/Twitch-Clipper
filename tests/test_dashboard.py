@@ -156,3 +156,42 @@ def test_schedule_actions_explain_windows_only(server):
     dash, port = server
     status, data = request(port, "POST", "/api/schedule", {"action": "run"}, dash.token)
     assert status == 400 and "Windows" in json.loads(data)["error"]
+
+
+def test_server_edits_whole_config_and_hides_keys(server, cfg_path):
+    dash, port = server
+    cfg_path.write_text(cfg_path.read_text() + "\nupload_post_api_key: realkey123\n")
+    status, data = request(port, "GET", "/api/config/raw")
+    raw = json.loads(data)
+    assert status == 200 and "realkey123" not in raw["text"] and "max_posts_per_run: 3" in raw["text"]
+
+    cfg_path.write_text(cfg_path.read_text().replace("\nupload_post_api_key: realkey123\n", "\n"))
+    text = cfg_path.read_text().replace("max_posts_per_run: 3", "max_posts_per_run: 2")
+    status, data = request(port, "POST", "/api/config/raw", {"text": text})          # no token
+    assert status == 403
+    status, data = request(port, "POST", "/api/config/raw", {"text": text}, dash.token)
+    out = json.loads(data)
+    assert status == 200 and out["values"]["selection.max_posts_per_run"] == 2 and out["raw"]["has_backup"]
+    status, data = request(port, "POST", "/api/config/raw", {"text": text + "\nselection: [oops\n"}, dash.token)
+    assert status == 400 and "YAML" in json.loads(data)["error"]
+    status, data = request(port, "POST", "/api/config/raw",
+                           {"text": text.replace("max_posts_per_run: 2", "max_posts_per_run: 500")}, dash.token)
+    assert status == 400 and "between" in json.loads(data)["error"]
+    assert "max_posts_per_run: 2" in cfg_path.read_text()
+    status, _ = request(port, "POST", "/api/config/restore", {}, dash.token)
+    assert status == 200 and "max_posts_per_run: 3" in cfg_path.read_text()        # undo brings back the old file
+
+
+def test_server_lists_rewards(server, cfg_path):
+    dash, port = server
+    status, data = request(port, "GET", "/api/rewards")
+    assert status == 200 and "campaigns.json" in json.loads(data)["error"]
+    (cfg_path.parent / "data").mkdir(exist_ok=True)
+    (cfg_path.parent / "data" / "campaigns.json").write_text(json.dumps([
+        {"title": "Example clipping", "brand": "examplestreamer", "status": "active", "rewardPer1kUsd": 1,
+         "budgetRemainingUsd": 9000, "platforms": ["TikTok", "YouTube"]}]))
+    status, data = request(port, "GET", "/api/rewards")
+    rows = json.loads(data)["rows"]
+    assert status == 200 and rows[0]["eligible"] and rows[0]["streamer"] == "examplestreamer"
+    status, data = request(port, "POST", "/api/rewards/refresh", {}, dash.token)
+    assert status == 400                                                           # source: file

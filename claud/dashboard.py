@@ -1,4 +1,5 @@
-"""`claud dashboard`: a local web page to change Claud's settings and control the scheduler.
+"""`claud dashboard`: a local web page to change Claud's settings, edit config.yaml, see clipping
+reward campaigns Claud qualifies for, and control the scheduler.
 
 Serves on 127.0.0.1 only. Changes need a per-session token embedded in the page, and
 requests must address the dashboard by its own host name (blocks DNS-rebinding pages).
@@ -13,7 +14,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config, schedule, settings
+import yaml
+
+from . import config, rawconfig, rewards, schedule, settings
 
 log = logging.getLogger("claud")
 MAX_BODY = 64 * 1024
@@ -51,8 +54,47 @@ class Dashboard:
             out["log"] = "\n".join(lines[-80:])
         return out
 
+    def raw(self) -> dict:
+        return {"text": rawconfig.read(self.path),
+                "has_backup": self.path.with_name(self.path.name + ".bak").exists()}
+
+    def _raw_config(self) -> tuple[dict, Path]:
+        try:
+            cfg = config.load(self.path)
+            return cfg.raw, cfg.data_dir
+        except Exception:
+            raw = yaml.safe_load(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
+            raw = raw if isinstance(raw, dict) else {}
+            return raw, Path(raw.get("data_dir", "data"))
+
+    def rewards(self) -> dict:
+        raw, data_dir = self._raw_config()
+        return rewards.load(raw, data_dir)
+
+    def refresh_rewards(self) -> dict:
+        raw, data_dir = self._raw_config()  # network call: not under the settings lock
+        rewards.refresh(raw, data_dir)
+        return rewards.load(raw, data_dir)
+
+    def get(self, route: str) -> dict:
+        if route == "/api/state":
+            return self.state()
+        if route == "/api/config/raw":
+            return self.raw()
+        if route == "/api/rewards":
+            return self.rewards()
+        raise LookupError(route)
+
     def handle(self, route: str, body: dict) -> dict:
+        if route == "/api/rewards/refresh":
+            return self.refresh_rewards()
         with self.lock:
+            if route == "/api/config/raw":
+                rawconfig.save(self.path, str(body.get("text") or ""))
+                return dict(self.state(), raw=self.raw())
+            if route == "/api/config/restore":
+                rawconfig.restore_backup(self.path)
+                return dict(self.state(), raw=self.raw())
             if route == "/api/settings":
                 doc = settings.load_doc(self.path)
                 settings.apply_changes(doc, body.get("changes") or {})
@@ -104,12 +146,12 @@ def make_handler(dash: Dashboard, port: int):
             if self.path == "/":
                 page = PAGE.replace("__TOKEN__", dash.token).encode()
                 return self._send(200, page, "text/html; charset=utf-8")
-            if self.path == "/api/state":
-                try:
-                    return self._send(200, dash.state())
-                except Exception as e:
-                    return self._send(500, {"error": str(e)})
-            self._send(404, {"error": "not found"})
+            try:
+                return self._send(200, dash.get(self.path))
+            except LookupError:
+                return self._send(404, {"error": "not found"})
+            except Exception as e:
+                return self._send(500, {"error": str(e)})
 
         def do_POST(self):
             if not self._host_ok():
@@ -202,6 +244,11 @@ pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; 
 .muted { color: var(--muted); }
 #toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 10px 16px; border-radius: 10px; display: none; max-width: calc(100% - 32px); }
 #toast.bad { background: var(--bad); color: #fff; }
+textarea { width: 100%; min-height: 420px; font: 13px/1.45 ui-monospace, Consolas, monospace; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; resize: vertical; tab-size: 2; }
+textarea.dirty { border-color: var(--warn); }
+.reasons { color: var(--muted); font-size: 13px; }
+.num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+a { color: var(--accent); }
 .alert { border: 1px solid var(--bad); color: var(--bad); border-radius: 8px; padding: 8px 10px; margin: 0 24px; }
 </style>
 </head>
@@ -219,6 +266,16 @@ pre { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; 
     </form>
   </section>
   <div id="groups" style="display:contents"></div>
+  <section class="wide" id="rewards"><h2>Clipping rewards</h2><div id="rewards-body" class="muted">Loading…</div></section>
+  <section class="wide" id="rawcfg"><h2>Edit config.yaml</h2>
+    <p class="muted">Every setting, including ones not shown above. Saving checks the file first and keeps the old one as config.yaml.bak. API keys stay in .env and aren't shown here.</p>
+    <textarea id="raw-text" spellcheck="false" aria-label="config.yaml"></textarea>
+    <div class="actions">
+      <button class="primary" id="raw-save">Save config.yaml</button>
+      <button id="raw-reload">Discard changes</button>
+      <button id="raw-undo">Undo last save</button>
+    </div>
+  </section>
   <section class="wide"><h2>Recent posts</h2><div id="history" class="wrap"></div></section>
   <section class="wide"><h2>Log</h2><pre id="log" class="muted">No runs logged yet.</pre></section>
 </main>
@@ -250,7 +307,11 @@ function toast(msg, bad = false) {
   clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", bad ? 6000 : 2500);
 }
 async function act(path, body, okMsg) {
-  try { state = await api(path, body); render(); toast(okMsg); return true; }
+  try {
+    state = await api(path, body); render(); toast(okMsg);
+    if (path !== "/api/schedule") { if (rawBox.value === rawSaved) loadRaw(); loadRewards(); }
+    return true;
+  }
   catch (e) { toast(e.message, true); return false; }
 }
 
@@ -302,6 +363,7 @@ function renderStreamers() {
 function fieldInput(f, value) {
   if (f.kind === "bool") return el("input", {type: "checkbox", "data-key": f.key, ...(value ? {checked: ""} : {})});
   if (f.kind === "int") return el("input", {type: "number", "data-key": f.key, value: value ?? ""});
+  if (f.kind === "float") return el("input", {type: "number", step: "any", "data-key": f.key, value: value ?? ""});
   if (f.kind === "str") return el("input", {type: "text", "data-key": f.key, value: value ?? ""});
   if (f.kind === "enum") {
     const s = el("select", {"data-key": f.key});
@@ -367,6 +429,76 @@ function render() {
   renderSchedule(); renderStreamers(); renderGroups(); renderActivity();
 }
 
+const money = (n) => n == null ? "—" : "$" + Number(n).toLocaleString(undefined, {maximumFractionDigits: n < 100 ? 2 : 0});
+function safeUrl(u) { try { const x = new URL(u); return x.protocol === "https:" ? x.href : null; } catch { return null; } }
+
+function renderRewards(r) {
+  const box = document.getElementById("rewards-body");
+  box.className = ""; box.replaceChildren();
+  const eligible = r.rows.filter(x => x.eligible).length;
+  const head = el("p", {class: "muted"},
+    `Live campaigns with at least ${money(r.min_pool_usd)} left. ` +
+    (r.count ? `${eligible} eligible of ${r.rows.length} shown (${r.count} in the list` + (r.fetched_at ? `, updated ${r.fetched_at}` : "") + "). " : "") +
+    "Claud posts to: " + (r.platforms.join(", ") || "nothing yet") + ".");
+  box.append(head);
+  if (r.error) box.append(el("p", {}, r.error));
+  else if (!r.rows.length) box.append(el("p", {class: "muted"}, "No live campaign in the list has a pool that big."));
+  else {
+    const tbody = el("tbody");
+    for (const c of r.rows) {
+      const url = safeUrl(c.url);
+      const name = url ? el("a", {href: url, target: "_blank", rel: "noopener noreferrer"}, c.title || c.brand) : (c.title || c.brand);
+      tbody.append(el("tr", {},
+        el("td", {}, el("span", {class: "badge " + (c.eligible ? "ok" : "warn")}, c.eligible ? "Eligible" : "Not yet")),
+        el("td", {}, el("strong", {}, name), c.brand && c.title ? el("div", {class: "muted"}, c.brand) : ""),
+        el("td", {class: "num"}, money(c.pool) + (c.budget_total ? " of " + money(c.budget_total) : "")),
+        el("td", {class: "num"}, c.cpm == null ? "—" : money(c.cpm) + " / 1k"),
+        el("td", {class: "num"}, money(c.max_per_clip)),
+        el("td", {}, (c.platforms.join(", ") || "—") + (c.requires_application ? " · apply first" : "")),
+        el("td", {class: "reasons"}, c.eligible ? ("Clips " + c.streamer + " on " + c.platforms_ok.join(", ") + (c.platforms_ok.length ? "" : "your platforms")) : c.reasons.join("; "))));
+    }
+    box.append(el("div", {class: "wrap"}, el("table", {}, el("thead", {}, el("tr", {},
+      ...["", "Campaign", "Pool left", "Pays", "Max per clip", "Platforms", "Why"].map(t => el("th", {}, t)))), tbody)));
+  }
+  const btns = el("div", {class: "actions"});
+  if (r.source === "apify")
+    btns.append(el("button", {onclick: async (e) => {
+      e.target.disabled = true; e.target.textContent = "Fetching… (can take a few minutes)";
+      try { renderRewards(await api("/api/rewards/refresh", {})); toast("Campaigns updated"); }
+      catch (err) { toast(err.message, true); e.target.disabled = false; e.target.textContent = "Refresh from Apify"; }
+    }}, "Refresh from Apify"));
+  btns.append(el("button", {onclick: loadRewards}, "Reload list"));
+  box.append(btns);
+  box.append(el("p", {class: "muted"}, "Eligible means Claud's clips fit the campaign. You still join it and submit each post's link on the campaign page, and follow its rules (e.g. a disclosure at the start of each clip)."));
+}
+async function loadRewards() {
+  try { renderRewards(await api("/api/rewards")); }
+  catch (e) { const b = document.getElementById("rewards-body"); b.textContent = e.message; }
+}
+
+const rawBox = document.getElementById("raw-text");
+let rawSaved = "";
+function showRaw(raw) {
+  rawSaved = raw.text; rawBox.value = raw.text; rawBox.classList.remove("dirty");
+  document.getElementById("raw-undo").disabled = !raw.has_backup;
+}
+rawBox.oninput = () => rawBox.classList.toggle("dirty", rawBox.value !== rawSaved);
+rawBox.onkeydown = (e) => {  // Tab inserts spaces instead of leaving the box
+  if (e.key !== "Tab" || e.shiftKey) return;
+  e.preventDefault(); rawBox.setRangeText("  ", rawBox.selectionStart, rawBox.selectionEnd, "end"); rawBox.oninput();
+};
+async function loadRaw() { try { showRaw(await api("/api/config/raw")); } catch (e) { toast(e.message, true); } }
+document.getElementById("raw-save").onclick = async () => {
+  try { const s = await api("/api/config/raw", {text: rawBox.value}); showRaw(s.raw); delete s.raw; state = s; render(); loadRewards(); toast("config.yaml saved"); }
+  catch (e) { toast(e.message, true); }
+};
+document.getElementById("raw-reload").onclick = () => { if (rawBox.value === rawSaved || confirm("Discard your edits?")) loadRaw(); };
+document.getElementById("raw-undo").onclick = async () => {
+  if (!confirm("Go back to the config.yaml from before the last save?")) return;
+  try { const s = await api("/api/config/restore", {}); showRaw(s.raw); delete s.raw; state = s; render(); loadRewards(); toast("Previous config.yaml restored"); }
+  catch (e) { toast(e.message, true); }
+};
+
 document.getElementById("add-form").onsubmit = (e) => {
   e.preventDefault();
   act("/api/streamers/add", {
@@ -381,6 +513,7 @@ async function refreshLive() {  // schedule + activity only, so it doesn't wipe 
   catch (e) { /* dashboard stopped */ }
 }
 api("/api/state").then(s => { state = s; render(); }).catch(e => toast(e.message, true));
+loadRaw(); loadRewards();
 setInterval(refreshLive, 20000);
 </script>
 </body>

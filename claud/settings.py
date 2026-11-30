@@ -32,6 +32,8 @@ FIELDS: dict[str, tuple] = {
                                     "How many clips each run posts, across all streamers."),
     "selection.same_moment_window_s": ("Clip filters", "Same-moment window (seconds)", "int", (0, 600), 90,
                                        "Clips this close together in a stream count as one moment. 0 = off."),
+    "content_filter.enabled": ("Clip filters", "Skip risky titles", "bool", None, True,
+                               "Skips clips whose titles mention NSFW content, doxxing, swatting or self-harm."),
     "platforms.uploadpost.enabled": ("Posting", "Post with Upload-Post", "bool", None, False,
                                      "Publish to TikTok / YouTube / Instagram through upload-post.com."),
     "platforms.uploadpost.profile": ("Posting", "Upload-Post profile", "str", None, "default",
@@ -44,6 +46,12 @@ FIELDS: dict[str, tuple] = {
                                             "PUBLIC_TO_EVERYONE", "SELF_ONLY = only you can see it."),
     "platforms.uploadpost.youtube_privacy": ("Posting", "YouTube privacy", "enum",
                                              ["public", "unlisted", "private"], "public", ""),
+    "platforms.uploadpost.queue": ("Posting", "Use Upload-Post time slots", "bool", None, False,
+                                   "On = posts wait for the time slots set in the Upload-Post dashboard."),
+    "platforms.tiktok.enabled": ("Posting", "Post to TikTok directly (own TikTok app)", "bool", None, False,
+                                 "Separate from Upload-Post; uses the TikTok login saved by `claud auth tiktok`."),
+    "platforms.youtube.enabled": ("Posting", "Post to YouTube directly (own Google app)", "bool", None, False,
+                                  "Separate from Upload-Post; uses the login saved by `claud auth youtube`."),
     "platforms.manual.enabled": ("Posting", "Also save copies to data/ready", "bool", None, False,
                                  "Keeps a copy of each video with a caption file, to upload by hand."),
     "render.layout_by_type.gaming": ("Edit style", "Gaming clips", "enum", LAYOUTS, "auto",
@@ -61,6 +69,16 @@ FIELDS: dict[str, tuple] = {
     "hook.enabled": ("Edit style", "Hook text at the start", "bool", None, True, ""),
     "hook.use_claude": ("Edit style", "Claude writes the hook", "bool", None, False,
                         "Needs ANTHROPIC_API_KEY in .env; otherwise keyword hooks are used."),
+    "rewards.min_pool_usd": ("Reward filters", "Large pool = at least ($ left)", "int", (0, 10_000_000), 5000,
+                             "Only campaigns with at least this much budget left are shown."),
+    "rewards.min_cpm_usd": ("Reward filters", "Lowest pay per 1,000 views ($)", "float", (0, 100), 0.5,
+                            "Campaigns paying less than this aren't marked eligible."),
+    "rewards.show_other_streamers": ("Reward filters", "Also show streamers not on my list", "bool", None, True,
+                                     "Off = only campaigns for streamers Claud already clips."),
+    "rewards.source": ("Reward filters", "Campaign list comes from", "enum", ["file", "apify"], "file",
+                       "file = a JSON/CSV you save; apify = Refresh runs an Apify scraper (APIFY_TOKEN in .env, billed by Apify)."),
+    "rewards.file": ("Reward filters", "Campaign file", "str", None, "data/campaigns.json",
+                     "Used when the list comes from a file. JSON or CSV, e.g. an export of an Apify run."),
 }
 
 LOGIN_RE = re.compile(r"^[a-z0-9_]{3,25}$")
@@ -135,6 +153,15 @@ def coerce(dotted: str, value):
             number = int(value)
         except (TypeError, ValueError):
             raise ValueError(f"{label}: enter a whole number") from None
+        low, high = options
+        if not low <= number <= high:
+            raise ValueError(f"{label}: must be between {low} and {high}")
+        return number
+    if kind == "float":
+        try:
+            number = round(float(value), 4)
+        except (TypeError, ValueError):
+            raise ValueError(f"{label}: enter a number") from None
         low, high = options
         if not low <= number <= high:
             raise ValueError(f"{label}: must be between {low} and {high}")
