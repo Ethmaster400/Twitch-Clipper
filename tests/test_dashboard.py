@@ -156,3 +156,84 @@ def test_schedule_actions_explain_windows_only(server):
     dash, port = server
     status, data = request(port, "POST", "/api/schedule", {"action": "run"}, dash.token)
     assert status == 400 and "Windows" in json.loads(data)["error"]
+
+
+def test_server_edits_whole_config_and_hides_keys(server, cfg_path):
+    dash, port = server
+    cfg_path.write_text(cfg_path.read_text() + "\nupload_post_api_key: realkey123\n")
+    status, data = request(port, "GET", "/api/config/raw")
+    raw = json.loads(data)
+    assert status == 200 and "realkey123" not in raw["text"] and "max_posts_per_run: 3" in raw["text"]
+
+    cfg_path.write_text(cfg_path.read_text().replace("\nupload_post_api_key: realkey123\n", "\n"))
+    text = cfg_path.read_text().replace("max_posts_per_run: 3", "max_posts_per_run: 2")
+    status, data = request(port, "POST", "/api/config/raw", {"text": text})          # no token
+    assert status == 403
+    status, data = request(port, "POST", "/api/config/raw", {"text": text}, dash.token)
+    out = json.loads(data)
+    assert status == 200 and out["values"]["selection.max_posts_per_run"] == 2 and out["raw"]["has_backup"]
+    status, data = request(port, "POST", "/api/config/raw", {"text": text + "\nselection: [oops\n"}, dash.token)
+    assert status == 400 and "YAML" in json.loads(data)["error"]
+    status, data = request(port, "POST", "/api/config/raw",
+                           {"text": text.replace("max_posts_per_run: 2", "max_posts_per_run: 500")}, dash.token)
+    assert status == 400 and "between" in json.loads(data)["error"]
+    assert "max_posts_per_run: 2" in cfg_path.read_text()
+    status, _ = request(port, "POST", "/api/config/restore", {}, dash.token)
+    assert status == 200 and "max_posts_per_run: 3" in cfg_path.read_text()        # undo brings back the old file
+
+
+def test_server_lists_rewards(server, cfg_path):
+    dash, port = server
+    status, data = request(port, "GET", "/api/rewards")
+    assert status == 200 and "campaigns.json" in json.loads(data)["error"]
+    (cfg_path.parent / "data").mkdir(exist_ok=True)
+    (cfg_path.parent / "data" / "campaigns.json").write_text(json.dumps([
+        {"title": "Example clipping", "brand": "examplestreamer", "status": "active", "rewardPer1kUsd": 1,
+         "budgetRemainingUsd": 9000, "platforms": ["TikTok", "YouTube"]}]))
+    status, data = request(port, "GET", "/api/rewards")
+    rows = json.loads(data)["rows"]
+    assert status == 200 and rows[0]["eligible"] and rows[0]["streamer"] == "examplestreamer"
+    status, _ = request(port, "POST", "/api/rewards/refresh", {}, dash.token)
+    assert status == 404                                                           # no online fetching
+
+
+def test_uploadpost_panel_never_shows_the_key(server, cfg_path, monkeypatch):
+    from claud.uploaders import uploadpost
+    dash, port = server
+    monkeypatch.chdir(cfg_path.parent)
+    monkeypatch.delenv("UPLOAD_POST_API_KEY", raising=False)
+    status, data = request(port, "POST", "/api/uploadpost/check", {}, dash.token)
+    out = json.loads(data)
+    assert status == 200 and not out["key_set"] and "UPLOAD_POST_API_KEY" in out["error"]
+
+    monkeypatch.setenv("UPLOAD_POST_API_KEY", "up-secret-key-123")
+    monkeypatch.setattr(uploadpost, "profiles", lambda: [
+        {"name": "newtiktok", "accounts": {"tiktok": "my_new_handle"}},
+        {"name": "old", "accounts": {"tiktok": "old_handle", "youtube": "chan"}}])
+    status, data = request(port, "GET", "/api/uploadpost")
+    assert status == 200 and json.loads(data)["key_set"] and b"up-secret-key-123" not in data
+    status, data = request(port, "POST", "/api/uploadpost/check", {}, dash.token)
+    out = json.loads(data)
+    assert status == 200 and out["checked"] and b"up-secret-key-123" not in data
+    assert any("Pick the profile" in w for w in out["warnings"])               # example profile is ""
+
+    status, data = request(port, "POST", "/api/uploadpost/profile", {"profile": "newtiktok"})   # no token
+    assert status == 403
+    status, data = request(port, "POST", "/api/uploadpost/profile", {"profile": "newtiktok"}, dash.token)
+    assert status == 200 and json.loads(data)["uploadpost"]["profile"] == "newtiktok"
+    assert "profile: newtiktok" in cfg_path.read_text()
+    status, data = request(port, "POST", "/api/uploadpost/check", {}, dash.token)
+    warnings = json.loads(data)["warnings"]
+    assert any("youtube isn't connected" in w for w in warnings)                # example posts to tiktok + youtube
+
+    def boom():
+        raise RuntimeError("401 bad key up-secret-key-123")
+    monkeypatch.setattr(uploadpost, "profiles", boom)
+    status, data = request(port, "POST", "/api/uploadpost/check", {}, dash.token)
+    assert status == 200 and b"up-secret-key-123" not in data and "didn't accept" in json.loads(data)["error"]
+
+
+def test_uploadpost_accounts_parsing():
+    from claud.uploaders import uploadpost
+    user = {"username": "p", "social_accounts": {"tiktok": {"display_name": "Me"}, "youtube": "", "instagram": None}}
+    assert uploadpost._accounts(user) == {"tiktok": "Me"}
