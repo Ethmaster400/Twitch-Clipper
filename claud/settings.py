@@ -15,6 +15,7 @@ from pathlib import Path
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
+from ruamel.yaml.scalarstring import PlainScalarString
 
 from . import config
 
@@ -138,6 +139,11 @@ def _set(doc, dotted: str, value) -> None:
         if not isinstance(node.get(part), dict):
             node[part] = CommentedMap()
         node = node[part]
+    if type(value) is str:
+        # ruamel.yaml >= 0.19 keeps the old value's quoting when a key is replaced, so
+        # `profile: ""` would save as `profile: "name"`. Ask for plain style; the
+        # emitter still quotes values that need it ("true", "123", "a: b", "").
+        value = PlainScalarString(value)
     node[parts[-1]] = value
 
 
